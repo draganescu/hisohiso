@@ -33,19 +33,19 @@ const createOptions = buildPasskeyCreateOptions({
   label: 'Andrei',
 });
 
-assertEqual(createOptions.publicKey.challenge, challenge, 'create options use the supplied challenge');
-assertEqual(createOptions.publicKey.rp.name, 'Hisohiso', 'create options set the relying party name');
-assertEqual(createOptions.publicKey.user.name, 'Andrei', 'create options use the supplied label as user name');
-assertEqual(createOptions.publicKey.authenticatorSelection?.userVerification, 'required', 'create requires device verification');
-assertEqual(createOptions.publicKey.attestation, 'none', 'create avoids attestation collection');
+assertEqual(createOptions.publicKey!.challenge, challenge, 'create options use the supplied challenge');
+assertEqual(createOptions.publicKey!.rp.name, 'Hisohiso', 'create options set the relying party name');
+assertEqual(createOptions.publicKey!.user.name, 'Andrei', 'create options use the supplied label as user name');
+assertEqual(createOptions.publicKey!.authenticatorSelection?.userVerification, 'required', 'create requires device verification');
+assertEqual(createOptions.publicKey!.attestation, 'none', 'create avoids attestation collection');
 assert(
-  createOptions.publicKey.pubKeyCredParams.some((param) => param.alg === -7),
+  createOptions.publicKey!.pubKeyCredParams.some((param) => param.alg === -7),
   'create options allow ES256 credentials'
 );
 
 const defaultLabelOptions = buildPasskeyCreateOptions({ challenge });
 assertEqual(
-  defaultLabelOptions.publicKey.user.name,
+  defaultLabelOptions.publicKey!.user.name,
   'Hisohiso app lock',
   'create options fall back to a generic app-lock label'
 );
@@ -55,11 +55,11 @@ const getOptions = buildPasskeyGetOptions({
   credential,
 });
 
-assertEqual(getOptions.publicKey.challenge, challenge, 'get options use the supplied challenge');
-assertEqual(getOptions.publicKey.userVerification, 'required', 'get requires device verification');
-assertEqual(getOptions.publicKey.allowCredentials?.[0]?.type, 'public-key', 'get constrains to the enrolled credential');
+assertEqual(getOptions.publicKey!.challenge, challenge, 'get options use the supplied challenge');
+assertEqual(getOptions.publicKey!.userVerification, 'required', 'get requires device verification');
+assertEqual(getOptions.publicKey!.allowCredentials?.[0]?.type, 'public-key', 'get constrains to the enrolled credential');
 assertEqual(
-  new Uint8Array(getOptions.publicKey.allowCredentials?.[0]?.id as ArrayBuffer)[0],
+  new Uint8Array(getOptions.publicKey!.allowCredentials?.[0]?.id as ArrayBuffer)[0],
   1,
   'get decodes the stored raw credential id'
 );
