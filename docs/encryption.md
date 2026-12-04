@@ -174,6 +174,38 @@ operator, seeing the raw IP and token alongside it, can. What none of them get i
 See [server.md](server.md#what-the-server-can-and-cant-see) for the same picture
 from the server's side.
 
+## Post-quantum position
+
+In December 2026 the NSA and the large AI labs urged everyone to move off RSA
+and elliptic-curve cryptography sooner than planned. The worry is "record now,
+decrypt later": someone stores today's traffic and breaks it once the maths
+allows. Here is where hisohiso stands.
+
+- **Message content does not depend on elliptic curves.** The message key and
+  knock key come from PBKDF2-HMAC-SHA256 over the pairing code and the room
+  secret, and messages are sealed with AES-256-GCM. Those are symmetric
+  primitives, which the guidance leaves in place (AES-256 is the recommended
+  strength). Breaking P-256 does not reveal a message key, because no message
+  key ever crosses a key exchange.
+- **The join handshake does use ECDH P-256**, and it is not post-quantum. It
+  wraps exactly two things: the participant token and the subscriber JWT. An
+  attacker who recorded a handshake and later broke P-256 would recover those
+  two values. The JWT expires. The token gives the right to POST to that room
+  if the room still exists; it does not give the message key, so they could
+  neither read the room nor post anything its members could decrypt. This is
+  the same bound as the active-relay case above: participation, never
+  decryption.
+- **Transport.** TLS to the server is outside this file's scope, but it is what
+  hides metadata (room hash, token header, timing) from a network observer.
+  The production endpoints negotiate the hybrid post-quantum key exchange
+  (X25519MLKEM768) with clients that offer it.
+
+So no protocol change is needed for message confidentiality. If the handshake
+is ever revised for another reason, mix an ML-KEM-768 shared secret into the
+HKDF input alongside the ECDH one, in both `app/src/lib/crypto.ts` and
+`cli/src/lib/crypto.ts`, and version the knock payload so old and new clients
+fail loudly rather than silently disagreeing.
+
 The takeaway for users is blunt: **the link is the room.** Anyone you give it to
 can read everything. Anyone you don't, can't. If a link leaks, disband and make
 a new room.
