@@ -17,7 +17,7 @@
     "test:schedule": "esbuild scripts/schedule-time.test.ts --bundle --platform=node --format=esm --outfile=/tmp/hisohiso-schedule-test.mjs && node /tmp/hisohiso-schedule-test.mjs"
   },
   "dependencies": {
-    "dexie": "^4.0.4",
+    "dexie": "^4.4.7",
     "eventsource": "^3.0.6",
     "jsqr": "^1.4.0",
     "qrcode": "^1.5.4",
@@ -29,11 +29,11 @@
     "@types/react": "^18.3.5",
     "@types/react-dom": "^18.3.0",
     "@vitejs/plugin-react": "^4.3.1",
-    "autoprefixer": "^10.4.20",
+    "autoprefixer": "^10.7.1",
     "eslint": "^9.10.0",
     "eslint-plugin-react-hooks": "^5.1.0",
-    "eslint-plugin-react-refresh": "^0.4.12",
-    "postcss": "^8.4.41",
+    "eslint-plugin-react-refresh": "^0.5.8",
+    "postcss": "^8.5.34",
     "tailwindcss": "^3.4.11",
     "typescript": "^5.5.4",
     "vite": "^5.4.2"
