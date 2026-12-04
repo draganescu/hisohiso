@@ -1,0 +1,51 @@
+# Dependabot: weekly dependency update PRs.
+# Minor and patch bumps are bundled into one PR per area to keep the noise down;
+# major bumps come as separate PRs so they get a proper look.
+# Security fixes are not affected by the schedule: they are opened right away.
+version: 2
+updates:
+  # PWA (auto-deploys to production when a PR merges)
+  - package-ecosystem: npm
+    directory: /app
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      app-minor-patch:
+        update-types: [minor, patch]
+
+  # CLI / daemon (ships only via release.sh + `hisohiso update`)
+  - package-ecosystem: npm
+    directory: /cli
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    groups:
+      cli-minor-patch:
+        update-types: [minor, patch]
+
+  # Playwright browser tests
+  - package-ecosystem: npm
+    directory: /e2e
+    schedule:
+      interval: weekly
+      day: monday
+    groups:
+      e2e-minor-patch:
+        update-types: [minor, patch]
+
+  # Base images in the Dockerfile
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+
+  # Actions used by the deploy workflow
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
