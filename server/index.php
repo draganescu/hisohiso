@@ -329,11 +329,21 @@ if (preg_match('#^/api/rooms/([^/]+)/knock$#', $path, $matches) && $method === '
     }
     // Knock event goes to the MEMBERS topic only — the existing participants
     // need to see it to approve. Lobby subscribers (other knockers) don't.
-    publish_event($room_hash, 'knock', [
+    // Optional ML-KEM-768 public key for the hybrid post-quantum handshake.
+    // Older clients omit it; the relay only passes it along, size-capped
+    // (a real key is 1579 base64url characters).
+    $knock_event = [
         'msg_id' => $body['msg_id'],
         'encrypted_payload' => $body['encrypted_payload'],
         'knock_pubkey' => $body['knock_pubkey'],
-    ]);
+    ];
+    if (isset($body['knock_kem_pubkey'])) {
+        if (!is_string($body['knock_kem_pubkey']) || $body['knock_kem_pubkey'] === '' || strlen($body['knock_kem_pubkey']) > 2048) {
+            json_response(['error' => 'invalid_knock_kem_pubkey'], 400);
+        }
+        $knock_event['knock_kem_pubkey'] = $body['knock_kem_pubkey'];
+    }
+    publish_event($room_hash, 'knock', $knock_event);
     touch_room($room_hash);
     // Lobby JWT is scoped to the :lobby sub-topic ONLY. It lets the knocker
     // receive the wrapped-token delivery and reject tombstones — but NOT
@@ -402,12 +412,21 @@ if (preg_match('#^/api/rooms/([^/]+)/token$#', $path, $matches) && $method === '
     }
     // Token-wrap delivery only matters to the knocker, who subscribes via the
     // lobby JWT. Members don't need to see other people's wrap blobs.
-    publish_lobby_event($room_hash, 'token', [
+    // Optional ML-KEM-768 ciphertext, present when the approver did the hybrid
+    // handshake (a real one is 1451 base64url characters).
+    $token_event = [
         'knock_msg_id' => $body['knock_msg_id'],
         'approver_pubkey' => $body['approver_pubkey'],
         'nonce' => $body['nonce'],
         'ct' => $body['ct'],
-    ], sha256_hex($approver));
+    ];
+    if (isset($body['kem_ct'])) {
+        if (!is_string($body['kem_ct']) || $body['kem_ct'] === '' || strlen($body['kem_ct']) > 2048) {
+            json_response(['error' => 'invalid_kem_ct'], 400);
+        }
+        $token_event['kem_ct'] = $body['kem_ct'];
+    }
+    publish_lobby_event($room_hash, 'token', $token_event, sha256_hex($approver));
     touch_presence($room_hash, $approver);
     touch_room($room_hash);
     json_response(['status' => 'ok']);

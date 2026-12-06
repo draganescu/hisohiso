@@ -173,6 +173,7 @@ async function runHumanToHuman(server) {
     const b = await TestClient.joinRoom(server, a.joinUrl, a.pairingCode);
     clients.push(b);
     await b.knockAndAwaitApproval(KNOCK_MESSAGE);
+    assertEqual(b.joinedHybrid, true, 'human↔human join used the hybrid post-quantum handshake');
 
     const aToB = `A→B ${Date.now()}`;
     await a.send(aToB);
@@ -206,6 +207,7 @@ async function runHumanToAgent(server) {
     const control = await TestClient.joinRoom(server, joinUrl, pairingCode);
     clients.push(control);
     await control.knockAndAwaitApproval(KNOCK_MESSAGE);
+    assertEqual(control.joinedHybrid, true, 'control-room join used the hybrid post-quantum handshake');
     log('human↔agent: control room paired');
 
     // host→control notify (#226): the daemon posts an arbitrary line into the
@@ -275,6 +277,7 @@ async function runHumanToAgent(server) {
     const agent = await TestClient.joinRoom(server, `${server}/room#${agentRoom.roomSecret}`, agentRoom.roomPassword);
     clients.push(agent);
     await agent.knockAndAwaitApproval(KNOCK_MESSAGE);
+    assertEqual(agent.joinedHybrid, true, 'agent-room join used the hybrid post-quantum handshake');
 
     const line = `echo-me-${Date.now()}`;
     await agent.send(line);

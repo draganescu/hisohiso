@@ -81,11 +81,17 @@ export const postKnock = async (
   msgId: string,
   encryptedPayload: string,
   knockPubkey: string,
+  knockKemPubkey: string,
 ): Promise<Response> => {
   return fetch(`/api/rooms/${roomHash}/knock`, {
     method: 'POST',
     headers: jsonHeaders,
-    body: JSON.stringify({ msg_id: msgId, encrypted_payload: encryptedPayload, knock_pubkey: knockPubkey }),
+    body: JSON.stringify({
+      msg_id: msgId,
+      encrypted_payload: encryptedPayload,
+      knock_pubkey: knockPubkey,
+      knock_kem_pubkey: knockKemPubkey,
+    }),
   });
 };
 
@@ -104,7 +110,7 @@ export const postApprove = async (
 export const postWrappedToken = async (
   roomHash: string,
   token: string,
-  body: { knock_msg_id: string; approver_pubkey: string; nonce: string; ct: string },
+  body: { knock_msg_id: string; approver_pubkey: string; nonce: string; ct: string; kem_ct?: string },
 ): Promise<Response> => {
   return fetch(`/api/rooms/${roomHash}/token`, {
     method: 'POST',

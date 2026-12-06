@@ -78,8 +78,8 @@
       {
         "method": "POST",
         "path": "/rooms/{room_hash}/knock",
-        "purpose": "Request entry to lobby. Knocker generates an ephemeral ECDH P-256 keypair, sends the SPKI-encoded public key as knock_pubkey, and retains the private key in memory to unwrap the participant token from the matching /token event.",
-        "body": { "msg_id": "string", "encrypted_payload": "string", "knock_pubkey": "string (base64url SPKI ECDH P-256)" },
+        "purpose": "Request entry to lobby. Knocker generates an ephemeral ECDH P-256 keypair and an ephemeral ML-KEM-768 keypair, sends the SPKI-encoded ECDH public key as knock_pubkey and the ML-KEM public key as knock_kem_pubkey, and retains both private keys in memory to unwrap the participant token from the matching /token event. knock_kem_pubkey is optional so older clients keep working (ECDH-only handshake).",
+        "body": { "msg_id": "string", "encrypted_payload": "string", "knock_pubkey": "string (base64url SPKI ECDH P-256)", "knock_kem_pubkey": "optional string (base64url ML-KEM-768 public key)" },
         "response": { "status": "ok", "lobby_jwt": "string — short-TTL (~10 min) Mercure subscriber JWT scoped to room:{room_hash}, used by the knocker to receive the wrapped /token event" },
         "mercure_event": "knock"
       },
@@ -101,9 +101,9 @@
       {
         "method": "POST",
         "path": "/rooms/{room_hash}/token",
-        "purpose": "Deliver a freshly-minted participant token to a specific knocker. Approver mints its own ephemeral ECDH P-256 keypair, derives a shared secret with the knocker's knock_pubkey (HKDF-SHA256, info='hisohiso.token_wrap'), AES-256-GCM encrypts the token, and posts the wrapped payload. Server publishes a `token` event carrying knock_msg_id + approver_pubkey + nonce + ct. Only the knocker (holding the matching private key) can derive the shared secret and decrypt.",
+        "purpose": "Deliver a freshly-minted participant token to a specific knocker. Approver mints its own ephemeral ECDH P-256 keypair, derives an ECDH shared secret with the knocker's knock_pubkey, encapsulates to the knocker's knock_kem_pubkey (ML-KEM-768) for a second shared secret and a ciphertext kem_ct, runs HKDF-SHA256 over both secrets (info='hisohiso.token_wrap_v2', salt=SHA-256(knock_kem_pubkey || kem_ct)), AES-256-GCM encrypts the token, and posts the wrapped payload. Server publishes a `token` event carrying knock_msg_id + approver_pubkey + nonce + ct + kem_ct. Only the knocker (holding both matching private keys) can derive the key and decrypt. If the knock carried no knock_kem_pubkey, kem_ct is omitted and the key is ECDH-only (HKDF info='hisohiso.token_wrap', empty salt).",
         "headers": { "X-Chat-Token": "required" },
-        "body": { "knock_msg_id": "string", "approver_pubkey": "string", "nonce": "string", "ct": "string" },
+        "body": { "knock_msg_id": "string", "approver_pubkey": "string", "nonce": "string", "ct": "string", "kem_ct": "optional string (base64url ML-KEM-768 ciphertext)" },
         "mercure_event": "token"
       },
       {

@@ -18,7 +18,7 @@ import {
   deriveMessageKey,
   sha256Hex,
   decryptText,
-  beginApprove,
+  beginApprove, knockKeyFromFields,
   type EncryptedPayload,
 } from '../lib/crypto.js';
 import * as api from '../lib/api-client.js';
@@ -443,7 +443,7 @@ export const runDaemon = async (): Promise<void> => {
     await new Promise<void>((resolve) => {
       const sse = subscribeToRoom(server, iterState.controlRoomHash, iterState.subscriberJwt, {
         onKnock: async (knockEvent: RoomEvent) => {
-          const knockPubkey = knockEvent.body?.knock_pubkey;
+          const knockPubkey = knockKeyFromFields(knockEvent.body?.knock_pubkey, knockEvent.body?.knock_kem_pubkey);
           const knockMsgId = knockEvent.body?.msg_id;
           const rawPayload = knockEvent.body?.encrypted_payload;
           if (typeof knockPubkey !== 'string' || typeof knockMsgId !== 'string' || !rawPayload) {
@@ -1412,7 +1412,7 @@ export const setupControlRoom = async (
     await new Promise<void>((resolve, reject) => {
       const sse = subscribeToRoom(server, controlRoomHash, subscriberJwt, {
         onKnock: async (knockEvent: RoomEvent) => {
-          const knockPubkey = knockEvent.body?.knock_pubkey;
+          const knockPubkey = knockKeyFromFields(knockEvent.body?.knock_pubkey, knockEvent.body?.knock_kem_pubkey);
           const knockMsgId = knockEvent.body?.msg_id;
           const rawPayload = knockEvent.body?.encrypted_payload;
           if (typeof knockPubkey !== 'string' || typeof knockMsgId !== 'string' || !rawPayload) {

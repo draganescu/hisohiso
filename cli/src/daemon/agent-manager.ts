@@ -1,5 +1,5 @@
 import { createRoomAndJoin, encryptAndSend, quoteForAgent, type SendOptions } from '../lib/room-bridge.js';
-import { deriveMessageKey, deriveKnockKey, sha256Hex, decryptText, beginApprove, type EncryptedPayload } from '../lib/crypto.js';
+import { deriveMessageKey, deriveKnockKey, sha256Hex, decryptText, beginApprove, knockKeyFromFields, type EncryptedPayload } from '../lib/crypto.js';
 import { generatePairingCode } from '../lib/prompt.js';
 import { runCommand, parseJsonOutput, parseCodexNdjson, parseBlockOutput } from '../lib/agent-process.js';
 import { getAgent, providerOf, type AgentProfile } from '../lib/agents.js';
@@ -709,7 +709,7 @@ export class AgentManager {
         // Either check failing → drop the knock silently. No 'please retry'
         // back to the room because we can't authenticate the knocker yet,
         // and any error path that does leak info helps a brute-forcer.
-        const knockPubkey = knockEvent.body?.knock_pubkey;
+        const knockPubkey = knockKeyFromFields(knockEvent.body?.knock_pubkey, knockEvent.body?.knock_kem_pubkey);
         const knockMsgId = knockEvent.body?.msg_id;
         const rawPayload = knockEvent.body?.encrypted_payload;
         if (typeof knockPubkey !== 'string' || typeof knockMsgId !== 'string' || !rawPayload) {

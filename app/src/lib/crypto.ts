@@ -1,3 +1,5 @@
+import { ml_kem768 } from '@noble/post-quantum/ml-kem.js';
+
 const encoder = new TextEncoder();
 
 export const randomBytes = (length: number): Uint8Array => {
@@ -54,13 +56,6 @@ export const deriveRoomHash = async (roomSecret: string): Promise<string> => {
 // construction, NFC normalization, iteration count, output length (verified by
 // a cross-implementation known-answer / interop test).
 const KDF_ITERS_V1 = 600_000;
-
-const concatBytes = (...parts: Uint8Array[]): Uint8Array => {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let off = 0;
-  for (const p of parts) { out.set(p, off); off += p.length; }
-  return out;
-};
 
 // salt = SHA-256( utf8(domainLabel) || 0x00 || base64UrlDecode(roomSecret) ).
 // Per-purpose (label) and per-room (secret), fixed 32 bytes. The room secret is
@@ -142,9 +137,9 @@ export const decryptText = async (
   return new TextDecoder().decode(plaintext);
 };
 
-// --- Token wrap: ephemeral ECDH P-256 → HKDF-SHA256 → AES-256-GCM ---
+// --- Token wrap: hybrid ECDH P-256 + ML-KEM-768 → HKDF-SHA256 → AES-256-GCM ---
 // See cli/src/lib/crypto.ts for the matching helpers; both sides must agree
-// byte-for-byte on curve, KDF info, and AES mode.
+// byte-for-byte on curve, KEM, KDF info and salt, and AES mode.
 //
 // The wrap delivers a freshly-minted participant_token from the approver to
 // the knocker without broadcasting it. Alongside the wrap, both sides derive
@@ -154,19 +149,32 @@ export const decryptText = async (
 // somehow obtains the plaintext token but not one of the ephemeral private
 // keys cannot derive the tag and so cannot claim the token — and any wrong
 // claim burns the row, so they cannot silently squat on it either.
+//
+// Post-quantum: the knocker also publishes an ML-KEM-768 public key. An
+// approver that understands it encapsulates to it and returns the ciphertext
+// as `kem_ct`; both sides then feed ECDH secret || ML-KEM secret into HKDF.
+// A recorded handshake stays sealed unless BOTH P-256 and ML-KEM are broken.
+// If either side is an older client the ML-KEM half is simply absent and the
+// handshake is the original ECDH-only one (v1 labels below), so old and new
+// clients keep pairing with each other.
 
 const HKDF_INFO_TOKEN_WRAP = encoder.encode('hisohiso.token_wrap');
 const HKDF_INFO_CLAIM_TAG = encoder.encode('hisohiso.claim_tag_v1');
+const HKDF_INFO_TOKEN_WRAP_HYBRID = encoder.encode('hisohiso.token_wrap_v2');
+const HKDF_INFO_CLAIM_TAG_HYBRID = encoder.encode('hisohiso.claim_tag_v2');
 
 export type EphemeralKeyPair = {
-  publicKey: string;
-  privateKey: CryptoKey;
+  publicKey: string; // base64url of the ECDH P-256 SPKI export
+  privateKey: CryptoKey; // kept in memory only
+  kemPublicKey: string; // base64url of the ML-KEM-768 public key
+  kemSecretKey: Uint8Array; // kept in memory only
 };
 
 export type WrappedToken = {
   approver_pubkey: string;
   nonce: string;
   ct: string;
+  kem_ct?: string; // present only when the handshake was hybrid
 };
 
 export type ApproveBinding = {
@@ -182,10 +190,27 @@ export const generateEphemeralKeyPair = async (): Promise<EphemeralKeyPair> => {
     ['deriveBits']
   );
   const spki = await crypto.subtle.exportKey('spki', pair.publicKey);
+  const kem = ml_kem768.keygen();
   return {
     publicKey: base64UrlEncode(new Uint8Array(spki)),
     privateKey: pair.privateKey,
+    kemPublicKey: base64UrlEncode(kem.publicKey),
+    kemSecretKey: kem.secretKey,
   };
+};
+
+// Everything a knocker publishes for key agreement, as one opaque string:
+// "<knock_pubkey>" for an ECDH-only knock, "<knock_pubkey>~<knock_kem_pubkey>"
+// for a hybrid one ("~" is not in the base64url alphabet). This is an
+// in-process value only — on the wire the two stay separate fields so older
+// approvers still read a plain `knock_pubkey`. Callers pass it to beginApprove
+// and may compare it for "same device retrying" checks.
+// Returns undefined when the knock has no usable `knock_pubkey` at all.
+export const knockKeyFromFields = (knockPubkey: unknown, knockKemPubkey?: unknown): string | undefined => {
+  if (typeof knockPubkey !== 'string' || knockPubkey === '') return undefined;
+  return typeof knockKemPubkey === 'string' && knockKemPubkey !== ''
+    ? `${knockPubkey}~${knockKemPubkey}`
+    : knockPubkey;
 };
 
 const importPubKey = async (b64: string): Promise<CryptoKey> => {
@@ -199,23 +224,46 @@ const importPubKey = async (b64: string): Promise<CryptoKey> => {
   );
 };
 
+type KemPart = {
+  sharedSecret: Uint8Array;
+  publicKey: Uint8Array;
+  cipherText: Uint8Array;
+};
+
+const concatBytes = (...parts: Uint8Array[]): Uint8Array => {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+};
+
 const deriveSharedKeys = async (
   privateKey: CryptoKey,
-  peerPubB64: string
+  peerPubB64: string,
+  kem?: KemPart
 ): Promise<{ wrapKey: CryptoKey; bindKey: CryptoKey }> => {
   const peer = await importPubKey(peerPubB64);
-  const sharedBits = await crypto.subtle.deriveBits(
+  const ecdhBits = new Uint8Array(await crypto.subtle.deriveBits(
     { name: 'ECDH', public: peer },
     privateKey,
     256
-  );
-  const ikm = await crypto.subtle.importKey('raw', sharedBits, { name: 'HKDF' }, false, ['deriveKey']);
+  ));
+  // Hybrid: both secrets go in as key material, and the salt pins the keys to
+  // the exact ML-KEM public key and ciphertext that produced them.
+  const keyMaterial = kem ? concatBytes(ecdhBits, kem.sharedSecret) : ecdhBits;
+  const salt = kem
+    ? new Uint8Array(await crypto.subtle.digest('SHA-256', concatBytes(kem.publicKey, kem.cipherText) as BufferSource))
+    : new Uint8Array(0);
+  const ikm = await crypto.subtle.importKey('raw', keyMaterial as BufferSource, { name: 'HKDF' }, false, ['deriveKey']);
   const wrapKey = await crypto.subtle.deriveKey(
     {
       name: 'HKDF',
       hash: 'SHA-256',
-      salt: new Uint8Array(0) as BufferSource,
-      info: HKDF_INFO_TOKEN_WRAP as BufferSource,
+      salt: salt as BufferSource,
+      info: (kem ? HKDF_INFO_TOKEN_WRAP_HYBRID : HKDF_INFO_TOKEN_WRAP) as BufferSource,
     },
     ikm,
     { name: 'AES-GCM', length: 256 },
@@ -226,8 +274,8 @@ const deriveSharedKeys = async (
     {
       name: 'HKDF',
       hash: 'SHA-256',
-      salt: new Uint8Array(0) as BufferSource,
-      info: HKDF_INFO_CLAIM_TAG as BufferSource,
+      salt: salt as BufferSource,
+      info: (kem ? HKDF_INFO_CLAIM_TAG_HYBRID : HKDF_INFO_CLAIM_TAG) as BufferSource,
     },
     ikm,
     { name: 'HMAC', hash: 'SHA-256' },
@@ -242,17 +290,35 @@ const computeClaimTag = async (bindKey: CryptoKey, knockMsgId: string): Promise<
   return base64UrlEncode(new Uint8Array(sig));
 };
 
+// Approver side of the ML-KEM half. Returns undefined when the knock carried
+// no ML-KEM key (older client) or one we cannot use; the handshake then runs
+// ECDH-only, which the knocker detects by the missing `kem_ct`.
+const encapsulateToKnocker = (knockKemPubB64: string | undefined): KemPart | undefined => {
+  if (!knockKemPubB64) return undefined;
+  try {
+    const publicKey = base64UrlDecode(knockKemPubB64);
+    const { cipherText, sharedSecret } = ml_kem768.encapsulate(publicKey);
+    return { sharedSecret, publicKey, cipherText };
+  } catch {
+    return undefined;
+  }
+};
+
 // Approver-side: generate the ephemeral wrap keypair up front, derive both the
 // wrap key (for /token) and the claim tag (committed to /approve as a hash).
 // The returned `wrap` closure reuses the same ephemeral so /approve and /token
 // stay consistent. Call order must be: beginApprove → POST /approve with
 // claimTagHash → wrap(bundle) → POST /token.
+// `knockKey` is the value from knockKeyFromFields (a bare knock_pubkey works
+// too and gives the ECDH-only handshake).
 export const beginApprove = async (
-  knockerPubB64: string,
+  knockKey: string,
   knockMsgId: string
 ): Promise<ApproveBinding> => {
+  const [knockerPubB64, knockKemPubB64] = knockKey.split('~');
   const ephemeral = await generateEphemeralKeyPair();
-  const { wrapKey, bindKey } = await deriveSharedKeys(ephemeral.privateKey, knockerPubB64);
+  const kem = encapsulateToKnocker(knockKemPubB64);
+  const { wrapKey, bindKey } = await deriveSharedKeys(ephemeral.privateKey, knockerPubB64, kem);
   const claimTag = await computeClaimTag(bindKey, knockMsgId);
   const claimTagHash = await sha256Hex(claimTag);
   return {
@@ -269,24 +335,34 @@ export const beginApprove = async (
         approver_pubkey: ephemeral.publicKey,
         nonce: base64UrlEncode(nonce),
         ct: base64UrlEncode(new Uint8Array(ct)),
+        ...(kem ? { kem_ct: base64UrlEncode(kem.cipherText) } : {}),
       };
     },
   };
 };
 
 // Knocker-side: decrypt the wrapped bundle AND derive the claim tag in one go
-// (same ECDH, two HKDF expansions). Returns both so the caller can stash the
-// tag and send it as X-Chat-Claim-Tag on first /presence.
+// (same shared secret, two HKDF expansions). Returns both so the caller can
+// stash the tag and send it as X-Chat-Claim-Tag on first /presence.
+// A `kem_ct` on the wrap means the approver did the hybrid handshake; without
+// it the approver is an older client and this is the ECDH-only handshake.
 export const unwrapAndDeriveClaim = async (
-  knockerPriv: CryptoKey,
-  approverPubB64: string,
-  nonceB64: string,
-  ctB64: string,
+  knocker: Pick<EphemeralKeyPair, 'privateKey' | 'kemPublicKey' | 'kemSecretKey'>,
+  wrapped: WrappedToken,
   knockMsgId: string
 ): Promise<{ plaintext: string; claimTag: string }> => {
-  const { wrapKey, bindKey } = await deriveSharedKeys(knockerPriv, approverPubB64);
-  const nonce = base64UrlDecode(nonceB64);
-  const ct = base64UrlDecode(ctB64);
+  let kem: KemPart | undefined;
+  if (wrapped.kem_ct) {
+    const cipherText = base64UrlDecode(wrapped.kem_ct);
+    kem = {
+      sharedSecret: ml_kem768.decapsulate(cipherText, knocker.kemSecretKey),
+      publicKey: base64UrlDecode(knocker.kemPublicKey),
+      cipherText,
+    };
+  }
+  const { wrapKey, bindKey } = await deriveSharedKeys(knocker.privateKey, wrapped.approver_pubkey, kem);
+  const nonce = base64UrlDecode(wrapped.nonce);
+  const ct = base64UrlDecode(wrapped.ct);
   const plaintext = await crypto.subtle.decrypt(
     { name: 'AES-GCM', iv: nonce as BufferSource },
     wrapKey,
