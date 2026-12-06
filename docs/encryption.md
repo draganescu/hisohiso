@@ -81,8 +81,10 @@ allowed to POST messages), but the token must be handed over *through the
 server* without the server — or anyone watching the room's event stream — being
 able to steal it.
 
-The solution is an ephemeral ECDH key exchange layered on top, plus a one-time
-"claim tag" so a sniffer can't race the real joiner. Walk through it:
+The solution is an ephemeral key exchange layered on top, plus a one-time
+"claim tag" so a sniffer can't race the real joiner. The exchange is hybrid: a
+classic one (ECDH P-256) and a post-quantum one (ML-KEM-768) run side by side,
+and both results feed the wrap key. Walk through it:
 
 ```mermaid
 sequenceDiagram
@@ -91,20 +93,22 @@ sequenceDiagram
     participant S as Server
     participant A as Approver (a member)
 
-    N->>N: generate ephemeral ECDH P-256 keypair
-    N->>S: POST /knock { encrypted "hi", knock_pubkey }
-    Note right of N: keeps the private key in memory
-    S-->>A: knock event (carries knock_pubkey)
+    N->>N: generate ephemeral ECDH P-256 keypair<br/>and ephemeral ML-KEM-768 keypair
+    N->>S: POST /knock { encrypted "hi", knock_pubkey, knock_kem_pubkey }
+    Note right of N: keeps both private keys in memory
+    S-->>A: knock event (carries both public keys)
 
-    A->>A: generate own ephemeral keypair,<br/>ECDH with knock_pubkey → shared secret
-    A->>A: HKDF → wrap key + claim tag
+    A->>A: generate own ephemeral keypair,<br/>ECDH with knock_pubkey → secret 1
+    A->>A: ML-KEM encapsulate to knock_kem_pubkey<br/>→ secret 2 + kem_ct
+    A->>A: HKDF(secret 1 || secret 2) → wrap key + claim tag
     A->>S: POST /approve { sha256(claim_tag) }
     S->>S: mint token (pending), store the claim-tag hash
     A->>A: AES-GCM encrypt { token, subscriber_jwt } with wrap key
-    A->>S: POST /token { approver_pubkey, nonce, ciphertext }
+    A->>S: POST /token { approver_pubkey, kem_ct, nonce, ciphertext }
     S-->>N: token event (only the lobby sees it)
 
-    N->>N: ECDH(my privkey, approver_pubkey) → same shared secret
+    N->>N: ECDH(my privkey, approver_pubkey) → secret 1
+    N->>N: ML-KEM decapsulate kem_ct → secret 2
     N->>N: HKDF → same wrap key + claim tag, decrypt the bundle
     N->>S: POST /presence with X-Chat-Claim-Tag: claim_tag
     S->>S: sha256(tag) matches stored hash? activate token. else burn it.
@@ -113,9 +117,11 @@ sequenceDiagram
 
 Why each defense is there:
 
-- **Ephemeral ECDH wrap** — the token bundle is encrypted to a key only the
+- **Ephemeral hybrid wrap** — the token bundle is encrypted to a key only the
   newcomer and approver can derive. The server relays an opaque blob. A passive
-  subscriber to the room's events learns nothing.
+  subscriber to the room's events learns nothing. Because the key needs both
+  the ECDH secret and the ML-KEM secret, someone who records the handshake has
+  to break both P-256 and ML-KEM to open it later.
 - **The token isn't in the `approve` event.** That event is just a tombstone for
   the UI ("a join was approved"). The real secret travels as the wrapped
   `token` blob on a separate, lobby-only channel.
@@ -179,32 +185,43 @@ from the server's side.
 In December 2026 the NSA and the large AI labs urged everyone to move off RSA
 and elliptic-curve cryptography sooner than planned. The worry is "record now,
 decrypt later": someone stores today's traffic and breaks it once the maths
-allows. Here is where hisohiso stands.
+allows. Here is what hisohiso does about it.
 
-- **Message content does not depend on elliptic curves.** The message key and
+- **Message content never depended on elliptic curves.** The message key and
   knock key come from PBKDF2-HMAC-SHA256 over the pairing code and the room
   secret, and messages are sealed with AES-256-GCM. Those are symmetric
   primitives, which the guidance leaves in place (AES-256 is the recommended
-  strength). Breaking P-256 does not reveal a message key, because no message
-  key ever crosses a key exchange.
-- **The join handshake does use ECDH P-256**, and it is not post-quantum. It
-  wraps exactly two things: the participant token and the subscriber JWT. An
-  attacker who recorded a handshake and later broke P-256 would recover those
-  two values. The JWT expires. The token gives the right to POST to that room
-  if the room still exists; it does not give the message key, so they could
-  neither read the room nor post anything its members could decrypt. This is
-  the same bound as the active-relay case above: participation, never
-  decryption.
+  strength). No message key ever crosses a key exchange.
+- **The join handshake is hybrid: ECDH P-256 plus ML-KEM-768.** This was the
+  one place that relied on an elliptic curve alone. The knocker now also
+  publishes an ML-KEM-768 public key (`knock_kem_pubkey`); the approver
+  encapsulates to it and returns the ciphertext (`kem_ct`). The wrap key and
+  the claim tag come from HKDF-SHA256 over the ECDH secret followed by the
+  ML-KEM secret, salted with SHA-256 of the ML-KEM public key and ciphertext.
+  A recorded handshake opens only if both P-256 and ML-KEM-768 are broken.
+  ML-KEM is the NIST standard (FIPS 203); the classic half stays so that a flaw
+  found in the newer scheme does not make things worse than before.
 - **Transport.** TLS to the server is outside this file's scope, but it is what
   hides metadata (room hash, token header, timing) from a network observer.
   The production endpoints negotiate the hybrid post-quantum key exchange
   (X25519MLKEM768) with clients that offer it.
 
-So no protocol change is needed for message confidentiality. If the handshake
-is ever revised for another reason, mix an ML-KEM-768 shared secret into the
-HKDF input alongside the ECDH one, in both `app/src/lib/crypto.ts` and
-`cli/src/lib/crypto.ts`, and version the knock payload so old and new clients
-fail loudly rather than silently disagreeing.
+Two limits, stated plainly:
+
+- **Older clients fall back to ECDH only.** A knocker that sends no
+  `knock_kem_pubkey`, or an approver that returns no `kem_ct`, gets the
+  original ECDH-only handshake so mixed versions keep pairing. The hybrid
+  handshake needs both ends updated: the web app updates itself, the CLI and
+  daemon need `hisohiso update`. What a fallback handshake exposes to a future
+  P-256 break is the participant token and subscriber JWT — participation at
+  most, never decryption, the same bound as the active-relay case above.
+- **A malicious relay can force the fallback** by stripping the ML-KEM fields.
+  That is the same active relay that can already swap the knock public key, so
+  it gains nothing new; a passive recorder cannot do it.
+
+The handshake code is in `app/src/lib/crypto.ts` and `cli/src/lib/crypto.ts`
+(they must match byte for byte), and `cli/src/lib/crypto-handshake.test.ts`
+runs the two against each other.
 
 The takeaway for users is blunt: **the link is the room.** Anyone you give it to
 can read everything. Anyone you don't, can't. If a link leaks, disband and make

@@ -11,8 +11,10 @@ import {
   sha256Hex,
   generateEphemeralKeyPair,
   beginApprove,
+  knockKeyFromFields,
   unwrapAndDeriveClaim,
-  type EncryptedPayload
+  type EncryptedPayload,
+  type EphemeralKeyPair
 } from '../lib/crypto';
 import {
   clearSubscriberJwt,
@@ -360,7 +362,7 @@ const RoomController = () => {
   // are the exact wire values of the sent knock, retained so the retry effect
   // can re-POST the IDENTICAL knock (same msg_id) if the live-only token reply
   // was missed before our lobby SSE opened.
-  const knockEphemeralRef = useRef<{ privateKey: CryptoKey; msgId: string; publicKey: string; body: string } | null>(null);
+  const knockEphemeralRef = useRef<(EphemeralKeyPair & { msgId: string; body: string }) | null>(null);
   // Claim tag derived alongside the unwrap. Sent as X-Chat-Claim-Tag on the
   // first /presence to prove this client is the same one that knocked — a
   // sniffer who somehow got the plaintext token cannot forge the tag without
@@ -1111,7 +1113,7 @@ const RoomController = () => {
           }
           const rawPayload = payload.body?.encrypted_payload;
           const msgId = (payload.body?.msg_id as string | null) ?? '';
-          const knockPubkey = (payload.body?.knock_pubkey as string | null) ?? '';
+          const knockPubkey = knockKeyFromFields(payload.body?.knock_pubkey, payload.body?.knock_kem_pubkey) ?? '';
           if (!rawPayload || !msgId || !knockPubkey) {
             return;
           }
@@ -1181,15 +1183,14 @@ const RoomController = () => {
           const approverPubkey = payload.body?.approver_pubkey;
           const nonce = payload.body?.nonce;
           const ct = payload.body?.ct;
+          const kemCt = payload.body?.kem_ct;
           if (typeof approverPubkey !== 'string' || typeof nonce !== 'string' || typeof ct !== 'string') {
             return;
           }
           try {
             const { plaintext, claimTag } = await unwrapAndDeriveClaim(
-              pending.privateKey,
-              approverPubkey,
-              nonce,
-              ct,
+              pending,
+              { approver_pubkey: approverPubkey, nonce, ct, ...(typeof kemCt === 'string' ? { kem_ct: kemCt } : {}) },
               pending.msgId
             );
             const bundle = JSON.parse(plaintext) as { token?: string; subscriber_jwt?: string };
@@ -1478,8 +1479,8 @@ const RoomController = () => {
     try {
       const ephemeral = await generateEphemeralKeyPair();
       const body = JSON.stringify(await encryptText(knockKey, roomHash, 'knock', msgId, knockMessage));
-      knockEphemeralRef.current = { privateKey: ephemeral.privateKey, msgId, publicKey: ephemeral.publicKey, body };
-      const response = await postKnock(roomHash, msgId, body, ephemeral.publicKey);
+      knockEphemeralRef.current = { ...ephemeral, msgId, body };
+      const response = await postKnock(roomHash, msgId, body, ephemeral.publicKey, ephemeral.kemPublicKey);
 
       if (response.ok) {
         setLastKnockMessage(roomHash, enteredKnockMessage);
@@ -1539,7 +1540,7 @@ const RoomController = () => {
         window.clearInterval(timer);
         return;
       }
-      void postKnock(roomHash, pending.msgId, pending.body, pending.publicKey).catch(() => {});
+      void postKnock(roomHash, pending.msgId, pending.body, pending.publicKey, pending.kemPublicKey).catch(() => {});
     }, KNOCK_RETRY_INTERVAL_MS);
     return () => window.clearInterval(timer);
   }, [roomState, knockSent, token, roomHash]);
@@ -1578,7 +1579,8 @@ const RoomController = () => {
           knock_msg_id: knock.msgId,
           approver_pubkey: wrapped.approver_pubkey,
           nonce: wrapped.nonce,
-          ct: wrapped.ct
+          ct: wrapped.ct,
+          ...(wrapped.kem_ct ? { kem_ct: wrapped.kem_ct } : {})
         });
         setHasCompanion(true);
         return true;

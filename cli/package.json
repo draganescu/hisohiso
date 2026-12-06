@@ -12,6 +12,7 @@
     "test": "bun test"
   },
   "dependencies": {
+    "@noble/post-quantum": "^0.7.1",
     "commander": "^13.1.0",
     "eventsource": "^3.0.6",
     "qrcode-terminal": "^0.12.0"

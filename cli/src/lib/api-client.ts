@@ -77,12 +77,14 @@ export const sendKnock = async (
   roomHash: string,
   msgId: string,
   encryptedPayload: string,
-  knockPubkey: string
+  knockPubkey: string,
+  knockKemPubkey: string
 ): Promise<KnockResponse> => {
   const res = await jsonPost(`${server}/api/rooms/${roomHash}/knock`, {
     msg_id: msgId,
     encrypted_payload: encryptedPayload,
     knock_pubkey: knockPubkey,
+    knock_kem_pubkey: knockKemPubkey,
   });
   if (!res.ok) throw new Error(`sendKnock failed: ${res.status}`);
   return res.json() as Promise<KnockResponse>;
@@ -119,13 +121,14 @@ export const sendWrappedToken = async (
   roomHash: string,
   approverToken: string,
   knockMsgId: string,
-  wrapped: { approver_pubkey: string; nonce: string; ct: string }
+  wrapped: { approver_pubkey: string; nonce: string; ct: string; kem_ct?: string }
 ): Promise<MessageResponse> => {
   const res = await jsonPost(`${server}/api/rooms/${roomHash}/token`, {
     knock_msg_id: knockMsgId,
     approver_pubkey: wrapped.approver_pubkey,
     nonce: wrapped.nonce,
     ct: wrapped.ct,
+    ...(wrapped.kem_ct ? { kem_ct: wrapped.kem_ct } : {}),
   }, approverToken);
   if (!res.ok) throw new Error(`sendWrappedToken failed: ${res.status}`);
   return res.json() as Promise<MessageResponse>;

@@ -3,7 +3,7 @@ import { createRoomAndJoin, encryptAndSend, quoteForAgent } from '../lib/room-br
 import { startPresence } from '../lib/presence.js';
 import { subscribeToRoom, type RoomEvent } from '../lib/sse-client.js';
 import * as api from '../lib/api-client.js';
-import { sha256Hex, decryptText, deriveKnockKey, beginApprove, type EncryptedPayload } from '../lib/crypto.js';
+import { sha256Hex, decryptText, deriveKnockKey, beginApprove, knockKeyFromFields, type EncryptedPayload } from '../lib/crypto.js';
 import { promptLine, generatePairingCode } from '../lib/prompt.js';
 import { getAgent, listAgents, providerOf, type AgentProfile } from '../lib/agents.js';
 import { isCommandAvailable } from '../lib/agent-detect.js';
@@ -89,7 +89,7 @@ export const wrap = async (agentName: string, customCommand?: string[]): Promise
   await new Promise<void>((resolve, reject) => {
     const sse = subscribeToRoom(server, room.roomHash, room.subscriberJwt, {
       onKnock: async (knockEvent: RoomEvent) => {
-        const knockPubkey = knockEvent.body?.knock_pubkey;
+        const knockPubkey = knockKeyFromFields(knockEvent.body?.knock_pubkey, knockEvent.body?.knock_kem_pubkey);
         const knockMsgId = knockEvent.body?.msg_id;
         const rawPayload = knockEvent.body?.encrypted_payload;
         if (typeof knockPubkey !== 'string' || typeof knockMsgId !== 'string' || !rawPayload) {

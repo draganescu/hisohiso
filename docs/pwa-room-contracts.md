@@ -19,7 +19,7 @@ This file is the redesign guardrail for the room PWA. A visual rewrite should ke
 - `GET /api/rooms/:hash` returns room existence, participant presence, and catch-up setting.
 - `POST /api/rooms/:hash/presence` requires `X-Chat-Token` and refreshes participant presence.
 - `POST /api/rooms/:hash/sub-token` requires `X-Chat-Token` and returns a fresh Mercure subscriber JWT.
-- `POST /api/rooms/:hash/knock` sends encrypted knock payload plus `knock_pubkey`, returning a lobby-scoped JWT.
+- `POST /api/rooms/:hash/knock` sends encrypted knock payload plus `knock_pubkey` and `knock_kem_pubkey`, returning a lobby-scoped JWT.
 - `POST /api/rooms/:hash/approve` requires participant token and returns a pending participant token plus subscriber JWT for wrapping to the knocker.
 - `POST /api/rooms/:hash/token` publishes the wrapped participant bundle to the lobby topic.
 - `POST /api/rooms/:hash/message` publishes `{ msg_id, encrypted_payload }` to the members topic.
@@ -33,8 +33,8 @@ This file is the redesign guardrail for the room PWA. A visual rewrite should ke
 All events include `{ v, type, room_hash, from?, ts, body }`. Member JWTs subscribe to the members topic; lobby JWTs subscribe to the lobby topic.
 
 - `chat`: `body.encrypted_payload`, `body.msg_id`
-- `knock`: `body.encrypted_payload`, `body.msg_id`, `body.knock_pubkey`
-- `token`: `body.knock_msg_id`, `body.approver_pubkey`, `body.nonce`, `body.ct`
+- `knock`: `body.encrypted_payload`, `body.msg_id`, `body.knock_pubkey`, `body.knock_kem_pubkey` (absent from older clients)
+- `token`: `body.knock_msg_id`, `body.approver_pubkey`, `body.nonce`, `body.ct`, `body.kem_ct` (absent when the handshake was ECDH-only)
 - `reject`: lobby rejection tombstone
 - `destroy`: room tombstone
 - `settings`: `body.catch_up_enabled`

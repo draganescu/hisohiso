@@ -5,7 +5,7 @@ import {
   encryptText,
   decryptText,
   generateEphemeralKeyPair,
-  beginApprove,
+  beginApprove, knockKeyFromFields,
   unwrapAndDeriveClaim,
   randomBytes,
   base64UrlEncode,
@@ -52,6 +52,9 @@ export class TestClient {
   // Set only on the knocker side once approved: the claim tag must ride
   // X-Chat-Claim-Tag on the first /presence to activate the participant row.
   private claimTag?: string;
+  // True when the last join used the hybrid (ECDH + ML-KEM) handshake, i.e.
+  // the relay carried the ML-KEM key and ciphertext and the approver used them.
+  joinedHybrid = false;
 
   private sse: SSESubscription | null = null;
   private ownTokenHash = '';
@@ -163,7 +166,8 @@ export class TestClient {
       this.roomHash,
       knockMsgId,
       JSON.stringify(encrypted),
-      ephemeral.publicKey
+      ephemeral.publicKey,
+      ephemeral.kemPublicKey
     );
 
     // Subscribe with the lobby JWT and wait for the approver to wrap a token
@@ -191,18 +195,18 @@ export class TestClient {
           const approverPubkey = event.body?.approver_pubkey;
           const nonce = event.body?.nonce;
           const ct = event.body?.ct;
+          const kemCt = event.body?.kem_ct;
           if (typeof approverPubkey !== 'string' || typeof nonce !== 'string' || typeof ct !== 'string') {
             return;
           }
           try {
             const { plaintext, claimTag } = await unwrapAndDeriveClaim(
-              ephemeral.privateKey,
-              approverPubkey,
-              nonce,
-              ct,
+              ephemeral,
+              { approver_pubkey: approverPubkey, nonce, ct, ...(typeof kemCt === 'string' ? { kem_ct: kemCt } : {}) },
               knockMsgId
             );
             this.claimTag = claimTag;
+            this.joinedHybrid = typeof kemCt === 'string';
             settle(() => resolve(JSON.parse(plaintext) as { token: string; subscriber_jwt: string }));
           } catch (err) {
             settle(() => reject(err));
@@ -332,7 +336,7 @@ export class TestClient {
   // rejection of the production gate.
   private async handleKnock(event: RoomEvent): Promise<void> {
     if (!this.knockKey) return;
-    const knockPubkey = event.body?.knock_pubkey;
+    const knockPubkey = knockKeyFromFields(event.body?.knock_pubkey, event.body?.knock_kem_pubkey);
     const knockMsgId = event.body?.msg_id;
     const rawPayload = event.body?.encrypted_payload;
     if (typeof knockPubkey !== 'string' || typeof knockMsgId !== 'string' || !rawPayload) return;
