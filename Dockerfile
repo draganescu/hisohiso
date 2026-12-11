@@ -1,4 +1,4 @@
-FROM node:20-alpine AS frontend
+FROM node:25-alpine AS frontend
 WORKDIR /build/app
 COPY ./app/package.json ./app/package-lock.json* ./
 RUN npm install
